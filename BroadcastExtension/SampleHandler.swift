@@ -1,0 +1,161 @@
+import ReplayKit
+import CoreMedia
+import AudioToolbox
+
+extension PCMFormat {
+    /// Returns nil unless the buffer is linear PCM.
+    init?(asbd a: AudioStreamBasicDescription) {
+        guard a.mFormatID == kAudioFormatLinearPCM else { return nil }
+        self.init(sampleRate: a.mSampleRate,
+                  channels: Int(a.mChannelsPerFrame),
+                  bitsPerChannel: Int(a.mBitsPerChannel),
+                  isFloat: a.mFormatFlags & kAudioFormatFlagIsFloat != 0,
+                  isBigEndian: a.mFormatFlags & kAudioFormatFlagIsBigEndian != 0,
+                  isNonInterleaved: a.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0)
+    }
+}
+
+/// Receives system screen-broadcast buffers. We ignore video and microphone audio and write the
+/// audio of other apps (`.audioApp`) to a 32-bit float WAV in the shared App Group folder.
+/// The extension has a small memory budget, so nothing is accumulated: every buffer is converted
+/// and streamed straight to disk.
+class SampleHandler: RPBroadcastSampleHandler {
+    private var writer: FloatWAVWriter?
+    private var currentFormat: PCMFormat?
+    private var status = CaptureStatus()
+    private var lastStatusWrite = Date.distantPast
+    private var peakSinceWrite: Float = 0
+    private var segment = 0
+    private let stamp: String = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        return f.string(from: Date())
+    }()
+
+    override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
+        status = CaptureStatus()
+        status.state = "recording"
+        status.started = Date().timeIntervalSince1970
+        status.message = "Broadcast started. Waiting for audio from other apps."
+        writeStatus(force: true)
+    }
+
+    override func broadcastPaused() {}
+    override func broadcastResumed() {}
+
+    override func broadcastFinished() {
+        closeWriter()
+        status.state = "finished"
+        status.message = "Broadcast finished."
+        writeStatus(force: true)
+    }
+
+    override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
+        switch sampleBufferType {
+        case .audioApp:
+            handleAppAudio(sampleBuffer)
+        case .audioMic:
+            status.audioMicBuffers += 1
+        case .video:
+            status.videoBuffers += 1
+        @unknown default:
+            break
+        }
+        writeStatus(force: false)
+    }
+
+    // MARK: - Audio
+
+    private func handleAppAudio(_ sb: CMSampleBuffer) {
+        status.audioAppBuffers += 1
+        guard CMSampleBufferDataIsReady(sb),
+              let desc = CMSampleBufferGetFormatDescription(sb),
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee,
+              let format = PCMFormat(asbd: asbd) else {
+            status.message = "Audio buffer was not linear PCM; skipped."
+            return
+        }
+        guard let samples = interleavedSamples(from: sb, format: format), !samples.isEmpty else {
+            status.message = "Could not read an audio buffer (\(format.summary))."
+            return
+        }
+        do {
+            if writer == nil || currentFormat != format { try startFile(format) }
+            try writer?.append(samples)
+        } catch {
+            status.state = "error"
+            status.message = "Write failed: \(error.localizedDescription)"
+            writeStatus(force: true)
+            finishBroadcastWithError(NSError(domain: "AudioStreamLab", code: 1,
+                                             userInfo: [NSLocalizedDescriptionKey: status.message]))
+            return
+        }
+        status.frames += Int64(samples.count / format.channels)
+        var peak: Float = 0
+        for s in samples { let a = abs(s); if a > peak { peak = a } }
+        peakSinceWrite = max(peakSinceWrite, peak)
+    }
+
+    private func interleavedSamples(from sb: CMSampleBuffer, format: PCMFormat) -> [Float]? {
+        let maxBuffers = 8
+        let list = AudioBufferList.allocate(maximumBuffers: maxBuffers)
+        defer { free(list.unsafeMutablePointer) }
+        var needed = 0
+        var block: CMBlockBuffer?
+        let result = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sb,
+            bufferListSizeNeededOut: &needed,
+            bufferListOut: list.unsafeMutablePointer,
+            bufferListSize: AudioBufferList.sizeInBytes(maximumBuffers: maxBuffers),
+            blockBufferAllocator: nil,
+            blockBufferMemoryAllocator: nil,
+            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+            blockBufferOut: &block)
+        guard result == noErr else { return nil }
+        var buffers: [UnsafeRawBufferPointer] = []
+        for b in list {
+            guard let data = b.mData else { return nil }
+            buffers.append(UnsafeRawBufferPointer(start: data, count: Int(b.mDataByteSize)))
+        }
+        // `block` keeps the sample memory alive until we have converted it.
+        return withExtendedLifetime(block) { PCM.interleavedFloat(buffers: buffers, format: format) }
+    }
+
+    // MARK: - Files
+
+    private func startFile(_ format: PCMFormat) throws {
+        closeWriter()
+        guard let dir = Shared.capturesURL else {
+            throw NSError(domain: "AudioStreamLab", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "App Group container is not available. Check the App Group entitlement."])
+        }
+        segment += 1
+        let name = segment == 1 ? "capture-\(stamp).raw.wav" : "capture-\(stamp)-\(segment).raw.wav"
+        writer = try FloatWAVWriter(url: dir.appendingPathComponent(name),
+                                    sampleRate: Int(format.sampleRate), channels: format.channels)
+        currentFormat = format
+        status.sampleRate = format.sampleRate
+        status.channels = format.channels
+        status.format = format.summary
+        status.file = name
+        status.message = "Recording app audio."
+    }
+
+    private func closeWriter() {
+        try? writer?.finish()
+        writer = nil
+        currentFormat = nil
+    }
+
+    // MARK: - Status
+
+    private func writeStatus(force: Bool) {
+        let now = Date()
+        guard force || now.timeIntervalSince(lastStatusWrite) >= 0.5 else { return }
+        status.updated = now.timeIntervalSince1970
+        status.peak = peakSinceWrite
+        peakSinceWrite = 0
+        lastStatusWrite = now
+        status.write()
+    }
+}
