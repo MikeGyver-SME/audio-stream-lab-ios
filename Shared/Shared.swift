@@ -38,6 +38,7 @@ struct CaptureStatus: Codable, Equatable {
     var peak: Float = 0                 // linear peak since the previous status write
     var file: String = ""
     var message: String = ""
+    var lastError: String = ""          // last skipped-buffer reason; survives "Broadcast finished"
 
     static func read() -> CaptureStatus? {
         guard let url = Shared.statusURL, let data = try? Data(contentsOf: url) else { return nil }

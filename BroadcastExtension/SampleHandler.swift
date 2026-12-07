@@ -26,6 +26,7 @@ class SampleHandler: RPBroadcastSampleHandler {
     private var lastStatusWrite = Date.distantPast
     private var peakSinceWrite: Float = 0
     private var segment = 0
+    private var readError = ""
     private let stamp: String = {
         let f = DateFormatter()
         f.dateFormat = "yyyyMMdd-HHmmss"
@@ -70,13 +71,20 @@ class SampleHandler: RPBroadcastSampleHandler {
         status.audioAppBuffers += 1
         guard CMSampleBufferDataIsReady(sb),
               let desc = CMSampleBufferGetFormatDescription(sb),
-              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee,
-              let format = PCMFormat(asbd: asbd) else {
-            status.message = "Audio buffer was not linear PCM; skipped."
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee else {
+            status.lastError = "Audio buffer not ready or has no format description."
             return
         }
-        guard let samples = interleavedSamples(from: sb, format: format), !samples.isEmpty else {
-            status.message = "Could not read an audio buffer (\(format.summary))."
+        guard let format = PCMFormat(asbd: asbd) else {
+            status.lastError = "Not linear PCM (format ID \(asbd.mFormatID), flags \(asbd.mFormatFlags))."
+            return
+        }
+        // Report the format even if reading the samples fails.
+        status.format = format.summary
+        guard let samples = interleavedSamples(from: sb, format: format)
+                ?? blockBufferSamples(from: sb, format: format), !samples.isEmpty else {
+            status.lastError = "Could not read samples: \(readError), flags \(asbd.mFormatFlags), "
+                + "\(CMSampleBufferGetNumSamples(sb)) frames."
             return
         }
         do {
@@ -111,14 +119,46 @@ class SampleHandler: RPBroadcastSampleHandler {
             blockBufferMemoryAllocator: nil,
             flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
             blockBufferOut: &block)
-        guard result == noErr else { return nil }
+        guard result == noErr else {
+            readError = "buffer list OSStatus \(result), needed \(needed) bytes"
+            return nil
+        }
         var buffers: [UnsafeRawBufferPointer] = []
         for b in list {
-            guard let data = b.mData else { return nil }
+            guard let data = b.mData else {
+                readError = "buffer list had no data"
+                return nil
+            }
             buffers.append(UnsafeRawBufferPointer(start: data, count: Int(b.mDataByteSize)))
         }
         // `block` keeps the sample memory alive until we have converted it.
         return withExtendedLifetime(block) { PCM.interleavedFloat(buffers: buffers, format: format) }
+    }
+
+    /// Fallback: copy the raw bytes straight out of the sample's block buffer.
+    private func blockBufferSamples(from sb: CMSampleBuffer, format: PCMFormat) -> [Float]? {
+        guard let block = CMSampleBufferGetDataBuffer(sb) else {
+            readError += "; no block buffer"
+            return nil
+        }
+        let length = CMBlockBufferGetDataLength(block)
+        guard length > 0, format.channels > 0 else {
+            readError += "; empty block buffer"
+            return nil
+        }
+        var bytes = [UInt8](repeating: 0, count: length)
+        let result = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: &bytes)
+        guard result == kCMBlockBufferNoErr else {
+            readError += "; block copy OSStatus \(result)"
+            return nil
+        }
+        return bytes.withUnsafeBytes { raw -> [Float]? in
+            // Planar audio stores one equal-sized run per channel.
+            let parts = format.isNonInterleaved ? format.channels : 1
+            let size = raw.count / parts
+            let buffers = (0..<parts).map { UnsafeRawBufferPointer(rebasing: raw[$0 * size ..< ($0 + 1) * size]) }
+            return PCM.interleavedFloat(buffers: buffers, format: format)
+        }
     }
 
     // MARK: - Files

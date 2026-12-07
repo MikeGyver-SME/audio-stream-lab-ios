@@ -71,7 +71,8 @@ final class CaptureModel: ObservableObject {
             "Buffers  app audio: \(s.audioAppBuffers)  mic: \(s.audioMicBuffers)  video: \(s.videoBuffers)",
             "Frames written: \(s.frames)",
             "Format: \(s.format.isEmpty ? "none yet" : s.format)",
-            "Message: \(s.message)"
+            "Message: \(s.message)",
+            "Last error: \(s.lastError.isEmpty ? "none" : s.lastError)"
         ]
         for c in captures.prefix(5) {
             lines.append("File: \(c.name)  \(String(format: "%.1f", c.seconds)) s  \(c.sampleRate) Hz  \(c.channels) ch  \(c.bytes) bytes")
