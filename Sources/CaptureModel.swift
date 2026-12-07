@@ -12,6 +12,7 @@ struct CaptureFile: Identifiable, Equatable {
     /// The trimmed 24-bit copy, once it has been made.
     var clean: URL?
     var cleanSeconds: Double = 0
+    var mp3: URL?
     var name: String { url.lastPathComponent }
 }
 
@@ -24,6 +25,24 @@ final class CaptureModel: ObservableObject {
     /// Raw file name to the reason it could not be cleaned.
     @Published var cleanupErrors: [String: String] = [:]
     private var lastCleanup = "none yet"
+    /// Saved as it is typed, so it is ready whenever the broadcast starts.
+    @Published var songName: String = CaptureModel.savedSongName() {
+        didSet { saveSongName() }
+    }
+
+    private static func savedSongName() -> String {
+        guard let url = Shared.songNameURL else { return "" }
+        return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+    }
+
+    private func saveSongName() {
+        guard let url = Shared.songNameURL else { return }
+        if Shared.fileName(from: songName).isEmpty {
+            try? FileManager.default.removeItem(at: url)
+        } else {
+            try? songName.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
     private var timer: Timer?
 
     var isLive: Bool {
@@ -42,6 +61,11 @@ final class CaptureModel: ObservableObject {
         containerOK = Shared.containerURL != nil
         let s = CaptureStatus.read() ?? CaptureStatus()
         if s != status { status = s }
+        // The extension removes the saved name when it takes it; empty the field to match.
+        if let url = Shared.songNameURL, !Shared.fileName(from: songName).isEmpty,
+           !FileManager.default.fileExists(atPath: url.path) {
+            songName = ""
+        }
         let list = listCaptures()
         if list != captures { captures = list }
         cleanNext()
@@ -53,15 +77,21 @@ final class CaptureModel: ObservableObject {
               let file = captures.first(where: { needsCleanup($0) }) else { return }
         cleaning = file.name
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try Cleanup.process(raw: file.url) }
+            // Gain is nil when the WAV was already made and only the MP3 is missing.
+            let result = Result { () throws -> Double? in
+                let gain: Double? = file.clean == nil ? try Cleanup.process(raw: file.url) : nil
+                try Mp3.encode(wav: Cleanup.outputURL(for: file.url))
+                return gain
+            }
             DispatchQueue.main.async {
                 self.cleaning = nil
                 switch result {
                 case .success(let gain):
-                    self.lastCleanup = "\(file.name), gain \(String(format: "%.2f", gain)) dB"
+                    let note = gain.map { "gain \(String(format: "%.2f", $0)) dB, " } ?? ""
+                    self.lastCleanup = "\(file.name), \(note)MP3 made"
                     // The capture may have been deleted while we were working on it.
                     if !FileManager.default.fileExists(atPath: file.url.path) {
-                        try? FileManager.default.removeItem(at: Cleanup.outputURL(for: file.url))
+                        self.removeCopies(of: file.url)
                     }
                 case .failure(let error):
                     self.cleanupErrors[file.name] = error.localizedDescription
@@ -73,7 +103,7 @@ final class CaptureModel: ObservableObject {
     }
 
     private func needsCleanup(_ file: CaptureFile) -> Bool {
-        if file.clean != nil || cleanupErrors[file.name] != nil { return false }
+        if (file.clean != nil && file.mp3 != nil) || cleanupErrors[file.name] != nil { return false }
         // Leave files alone while the extension may still be writing them.
         let now = Date()
         if now.timeIntervalSince(file.date) < 5 { return false }
@@ -101,6 +131,11 @@ final class CaptureModel: ObservableObject {
                let size = (attrs[.size] as? NSNumber)?.int64Value, size >= 44 {
                 file.clean = clean
                 file.cleanSeconds = Double((size - 44) / Int64(info.channels * 3)) / Double(info.sampleRate)
+                let mp3 = Mp3.outputURL(for: clean)
+                if let mp3Made = (try? FileManager.default.attributesOfItem(atPath: mp3.path))?[.modificationDate] as? Date,
+                   mp3Made >= made {
+                    file.mp3 = mp3
+                }
             }
             return file
         }.sorted { $0.date > $1.date }
@@ -108,9 +143,15 @@ final class CaptureModel: ObservableObject {
 
     func delete(_ file: CaptureFile) {
         try? FileManager.default.removeItem(at: file.url)
-        try? FileManager.default.removeItem(at: Cleanup.outputURL(for: file.url))
+        removeCopies(of: file.url)
         cleanupErrors[file.name] = nil
         refresh()
+    }
+
+    private func removeCopies(of raw: URL) {
+        let wav = Cleanup.outputURL(for: raw)
+        try? FileManager.default.removeItem(at: wav)
+        try? FileManager.default.removeItem(at: Mp3.outputURL(for: wav))
     }
 
     /// Plain-text snapshot to paste back when reporting how a test went.

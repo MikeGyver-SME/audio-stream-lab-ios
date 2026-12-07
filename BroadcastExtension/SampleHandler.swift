@@ -27,6 +27,7 @@ class SampleHandler: RPBroadcastSampleHandler {
     private var peakSinceWrite: Float = 0
     private var segment = 0
     private var readError = ""
+    private var songName = ""
     private let stamp: String = {
         let f = DateFormatter()
         f.dateFormat = "yyyyMMdd-HHmmss"
@@ -34,6 +35,11 @@ class SampleHandler: RPBroadcastSampleHandler {
     }()
 
     override func broadcastStarted(withSetupInfo setupInfo: [String: NSObject]?) {
+        songName = ""
+        if let url = Shared.songNameURL, let typed = try? String(contentsOf: url, encoding: .utf8) {
+            songName = Shared.fileName(from: typed)
+            try? FileManager.default.removeItem(at: url)
+        }
         status = CaptureStatus()
         status.state = "recording"
         status.started = Date().timeIntervalSince1970
@@ -170,7 +176,7 @@ class SampleHandler: RPBroadcastSampleHandler {
                           userInfo: [NSLocalizedDescriptionKey: "App Group container is not available. Check the App Group entitlement."])
         }
         segment += 1
-        let name = segment == 1 ? "capture-\(stamp).raw.wav" : "capture-\(stamp)-\(segment).raw.wav"
+        let name = unusedName(in: dir)
         writer = try FloatWAVWriter(url: dir.appendingPathComponent(name),
                                     sampleRate: Int(format.sampleRate), channels: format.channels)
         currentFormat = format
@@ -179,6 +185,20 @@ class SampleHandler: RPBroadcastSampleHandler {
         status.format = format.summary
         status.file = name
         status.message = "Recording app audio."
+    }
+
+    /// The typed song name, or a time stamp. Adds a number rather than overwrite an earlier take.
+    private func unusedName(in dir: URL) -> String {
+        let base = songName.isEmpty ? "capture-\(stamp)" : songName
+        var candidate = base
+        var number = 1
+        while [".raw.wav", ".wav", ".mp3"].contains(where: {
+            FileManager.default.fileExists(atPath: dir.appendingPathComponent(candidate + $0).path)
+        }) {
+            number += 1
+            candidate = "\(base) \(number)"
+        }
+        return candidate + ".raw.wav"
     }
 
     private func closeWriter() {

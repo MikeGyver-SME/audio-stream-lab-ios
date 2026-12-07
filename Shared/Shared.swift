@@ -18,6 +18,19 @@ enum Shared {
         return dir
     }
 
+    /// Name typed in the app for the next capture. The extension reads it once, then removes it.
+    static var songNameURL: URL? {
+        containerURL?.appendingPathComponent("songname.txt")
+    }
+
+    /// A typed title made safe to use as a file name here and on Windows.
+    static func fileName(from title: String) -> String {
+        let banned = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters).union(.newlines)
+        var name = title.components(separatedBy: banned).joined(separator: " ")
+        while name.utf8.count > 150 { name.removeLast() }
+        return name.trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+    }
+
     static var statusURL: URL? {
         containerURL?.appendingPathComponent("status.json")
     }

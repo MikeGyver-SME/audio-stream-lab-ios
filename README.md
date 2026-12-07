@@ -1,6 +1,6 @@
-# Audio Stream Lab (iOS) 0.2.0
+# Audio Stream Lab (iOS) 0.4.0
 
-Saves the audio another app is playing (for example Suno in Safari) as a WAV file. When you return to the app, each capture is trimmed of leading and trailing silence, faded, lowered if needed to keep the true peak under -1 dBTP, and saved as 24-bit WAV. The raw capture is kept.
+Saves the audio another app is playing (for example Suno in Safari) as a WAV file. When you return to the app, each capture is trimmed of leading and trailing silence, faded, lowered if needed to keep the true peak under -1 dBTP, and saved as 24-bit WAV and 320 kbps MP3 (using [LAME](https://lame.sourceforge.io/), LGPL, in `Vendor/lame`). The raw capture is kept. Type a song name before recording to name the files; otherwise they are named by date and time.
 
 ## How it works
 iOS has no "record what is playing" call. The one supported route is a ReplayKit **Broadcast Upload Extension** (the same mechanism as system screen recording). While a broadcast runs, the extension receives the audio of other apps as `.audioApp` buffers. This app's extension (`BroadcastExtension/SampleHandler.swift`) converts each buffer to 32-bit float and streams it straight to a WAV file (`capture-<timestamp>.raw.wav`, the same raw format the Windows app writes) in an App Group folder shared with the main app. The extension has a small memory limit, so it never accumulates audio in memory. The video frames and microphone are ignored.

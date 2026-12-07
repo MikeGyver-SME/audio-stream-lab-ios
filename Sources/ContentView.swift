@@ -19,6 +19,16 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    TextField("Song name (optional)", text: $model.songName)
+                        .submitLabel(.done)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text("Next recording")
+                } footer: {
+                    Text("Type it before you start. The field clears once the recording takes the name.")
+                }
+
                 Section("Capture") {
                     HStack(spacing: 14) {
                         BroadcastPicker().frame(width: 56, height: 56)
@@ -64,11 +74,18 @@ struct ContentView: View {
                                 Text(detailText(file)).font(.footnote).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            ShareLink(item: file.clean ?? file.url) { Image(systemName: "square.and.arrow.up") }
-                                .buttonStyle(.borderless)
-                        }
-                        .contextMenu {
-                            ShareLink(item: file.url) { Label("Share raw capture", systemImage: "waveform") }
+                            Menu {
+                                if let mp3 = file.mp3 {
+                                    ShareLink(item: mp3) { Label("Share MP3", systemImage: "music.note") }
+                                }
+                                if let clean = file.clean {
+                                    ShareLink(item: clean) { Label("Share WAV (24-bit)", systemImage: "waveform") }
+                                }
+                                ShareLink(item: file.url) { Label("Share raw capture", systemImage: "doc") }
+                            } label: {
+                                Image(systemName: "square.and.arrow.up").padding(8)
+                            }
+                            .buttonStyle(.borderless)
                         }
                         .swipeActions {
                             Button(role: .destructive) { model.delete(file) } label: { Label("Delete", systemImage: "trash") }
@@ -77,7 +94,7 @@ struct ContentView: View {
                 } header: {
                     Text("Captures")
                 } footer: {
-                    Text("Each capture is trimmed and saved as 24-bit WAV. Touch and hold to share the raw file. Swipe to delete both.")
+                    Text("Each capture is trimmed and saved as 24-bit WAV and 320 kbps MP3. Swipe to delete all copies.")
                 }
 
                 Section {
@@ -97,9 +114,13 @@ struct ContentView: View {
     }
 
     private func detailText(_ file: CaptureFile) -> String {
-        if file.clean != nil { return "\(timeText(file.cleanSeconds)) · 24-bit · trimmed" }
-        if model.cleaning == file.name { return "Cleaning up…" }
-        if let error = model.cleanupErrors[file.name] { return "Raw only: \(error)" }
+        if model.cleaning == file.name { return file.clean == nil ? "Cleaning up…" : "Making MP3…" }
+        if let error = model.cleanupErrors[file.name] {
+            return file.clean == nil ? "Raw only: \(error)" : "WAV only: \(error)"
+        }
+        if file.clean != nil {
+            return "\(timeText(file.cleanSeconds)) · \(file.mp3 == nil ? "WAV" : "WAV + MP3") · trimmed"
+        }
         return "\(timeText(file.seconds)) · raw"
     }
 
