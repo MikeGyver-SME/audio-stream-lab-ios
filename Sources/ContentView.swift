@@ -52,25 +52,32 @@ struct ContentView: View {
                     }
                 }
 
-                Section("Captures (raw 32-bit float WAV)") {
+                Section {
                     if model.captures.isEmpty {
                         Text("Nothing yet.").foregroundStyle(.secondary)
                     }
                     ForEach(model.captures) { file in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(file.name).font(.subheadline).lineLimit(1).truncationMode(.middle)
-                                Text("\(timeText(file.seconds)) · \(file.sampleRate) Hz · \(file.channels) ch · \(ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file))")
-                                    .font(.footnote).foregroundStyle(.secondary)
+                                Text((file.clean ?? file.url).lastPathComponent)
+                                    .font(.subheadline).lineLimit(1).truncationMode(.middle)
+                                Text(detailText(file)).font(.footnote).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            ShareLink(item: file.url) { Image(systemName: "square.and.arrow.up") }
+                            ShareLink(item: file.clean ?? file.url) { Image(systemName: "square.and.arrow.up") }
                                 .buttonStyle(.borderless)
+                        }
+                        .contextMenu {
+                            ShareLink(item: file.url) { Label("Share raw capture", systemImage: "waveform") }
                         }
                         .swipeActions {
                             Button(role: .destructive) { model.delete(file) } label: { Label("Delete", systemImage: "trash") }
                         }
                     }
+                } header: {
+                    Text("Captures")
+                } footer: {
+                    Text("Each capture is trimmed and saved as 24-bit WAV. Touch and hold to share the raw file. Swipe to delete both.")
                 }
 
                 Section {
@@ -87,6 +94,13 @@ struct ContentView: View {
         }
         .onAppear { model.start() }
         .onDisappear { model.stop() }
+    }
+
+    private func detailText(_ file: CaptureFile) -> String {
+        if file.clean != nil { return "\(timeText(file.cleanSeconds)) · 24-bit · trimmed" }
+        if model.cleaning == file.name { return "Cleaning up…" }
+        if let error = model.cleanupErrors[file.name] { return "Raw only: \(error)" }
+        return "\(timeText(file.seconds)) · raw"
     }
 
     private func timeText(_ seconds: Double) -> String {

@@ -1,6 +1,6 @@
-# Audio Stream Lab (iOS) 0.1.0 — capture proof of concept
+# Audio Stream Lab (iOS) 0.2.0
 
-Purpose: find out whether iOS will hand this app the audio that another app is playing (for example Suno in Safari) so it can be saved as a WAV file. Nothing else from the Windows app is ported yet; if this works, trimming, fades, peak limiting, 24-bit/AAC export and the rest come next.
+Saves the audio another app is playing (for example Suno in Safari) as a WAV file. When you return to the app, each capture is trimmed of leading and trailing silence, faded, lowered if needed to keep the true peak under -1 dBTP, and saved as 24-bit WAV. The raw capture is kept.
 
 ## How it works
 iOS has no "record what is playing" call. The one supported route is a ReplayKit **Broadcast Upload Extension** (the same mechanism as system screen recording). While a broadcast runs, the extension receives the audio of other apps as `.audioApp` buffers. This app's extension (`BroadcastExtension/SampleHandler.swift`) converts each buffer to 32-bit float and streams it straight to a WAV file (`capture-<timestamp>.raw.wav`, the same raw format the Windows app writes) in an App Group folder shared with the main app. The extension has a small memory limit, so it never accumulates audio in memory. The video frames and microphone are ignored.
@@ -31,6 +31,6 @@ What the diagnostics tell us: whether app audio arrived at all, the real sample 
 ## Known limits
 - iOS shows the red recording indicator for the whole broadcast; you start and stop it from the system UI.
 - Apps can mark their audio as protected, in which case it is not delivered.
-- Silence is not delivered, so lead-in silence mostly disappears by itself; pauses in playback are not recorded as gaps.
+- Silence is delivered as zeros, so the app trims it from both ends afterwards.
 - If the audio format changes mid-broadcast (for example a route change), a new `-2.raw.wav` file is started.
 - No Apple SDK was available where this was written: the Swift was read carefully but **never compiled**. Expect to fix a build error or two from the first CI run; send the log and it will be quick.
